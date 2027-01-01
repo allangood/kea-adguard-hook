@@ -1,0 +1,9 @@
+{
+  "adguard_url": "http://192.168.1.2:3000",
+  "adguard_username": "admin",
+  "adguard_password": "change-me",
+  "domain": "lan",
+  "kea_url": "http://127.0.0.1:8000/",
+  "kea_username": "kea-api",
+  "kea_password": "change-me"
+}
