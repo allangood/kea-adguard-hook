@@ -189,3 +189,7 @@ CI runs them on every pull request. To publish a release, push a version tag:
 ```sh
 git tag v1.2.3 && git push origin v1.2.3
 ```
+
+## License
+
+[Apache License 2.0](LICENSE)
