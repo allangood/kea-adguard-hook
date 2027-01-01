@@ -1,0 +1,95 @@
+# Tests every push to main and every pull request. A v1.2.3 tag also builds the
+# binaries and publishes them as a GitHub release.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*.*.*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache: false # no dependencies, so no go.sum
+
+      - name: Format
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then printf '%s\n' "$unformatted"; exit 1; fi
+
+      - name: Vet
+        run: go vet ./...
+
+      # The installer can't reuse the port it runs on, so AdGuard moves to 3001.
+      - name: Start a disposable AdGuard Home
+        run: |
+          docker run -d --name adguard --network host adguard/adguardhome:v1.0.3
+          wait_for() { curl -s -o /dev/null --retry 30 --retry-delay 1 --retry-all-errors "$1"; }
+          wait_for http://127.0.0.1:3000
+          curl -fsS -H 'Content-Type: application/json' http://127.0.0.1:3000/control/install/configure -d '{
+            "web": {"ip": "127.0.0.1", "port": 3001},
+            "dns": {"ip": "127.0.0.1", "port": 5354},
+            "username": "admin", "password": "ci-password"}'
+          wait_for http://127.0.0.1:3001
+
+      - name: Test
+        run: go test -race -count=1 -v ./...
+        env:
+          KA_TEST_ADGUARD: http://127.0.0.1:3001
+          KA_TEST_USER: admin
+          KA_TEST_PASS: ci-password
+
+      - name: AdGuard log
+        if: failure()
+        run: docker logs adguard
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # to create the release
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache: false
+
+      - name: Build
+        run: |
+          mkdir dist
+          for target in amd64 arm64 armv7; do
+            dir="kea-adguard_linux_$target"
+            mkdir "$dir"
+            arch="$target"
+            if [ "$target" = armv7 ]; then arch=arm; fi
+            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" GOARM=7 \
+              go build -trimpath -ldflags='-s -w' -o "$dir/kea-adguard" .
+            cp README.md adguard-hook.conf.example "$dir/"
+            tar -czf "dist/$dir.tar.gz" "$dir"
+          done
+          cd dist && sha256sum *.tar.gz | tee checksums.txt
+
+      - name: Publish the release
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
